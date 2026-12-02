@@ -4,6 +4,8 @@ const apiCertRoutes = require('./routes/routes.cert.js');
 const apiCmcRoutes = require('./routes/routes.cmc.js');
 const apiIncRoutes = require('./routes/routes.inc.js');
 const apiCatalogo = require('./routes/routes.catalog.js');
+const apiDataRoutes = require('./routes/routes.data.js');
+
 
 const app = express();
 
@@ -21,6 +23,10 @@ app.use('/api/cmc-data', apiCmcRoutes);
 
 //Rutas para la incertidumbre
 app.use('/api/inc-data', apiIncRoutes);
+
+//Rutas de sheet-data
+app.use('/api/data-sheet', apiDataRoutes);
+
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
