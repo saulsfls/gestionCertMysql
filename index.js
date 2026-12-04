@@ -5,6 +5,8 @@ const apiCmcRoutes = require('./routes/routes.cmc.js');
 const apiIncRoutes = require('./routes/routes.inc.js');
 const apiCatalogo = require('./routes/routes.catalog.js');
 const apiDataRoutes = require('./routes/routes.data.js');
+const apiIncertidumbreRoutes = require('./routes/routes.cal.incertidumbre.js');
+const apiCalDataSheetRoutes = require('./routes/routes.cal.hoja.data.js');
 
 
 const app = express();
@@ -26,6 +28,12 @@ app.use('/api/inc-data', apiIncRoutes);
 
 //Rutas de sheet-data
 app.use('/api/data-sheet', apiDataRoutes);
+
+//Rutas de almacenamiento de las incertidumbres
+app.use('/api/inc-cal', apiIncertidumbreRoutes);
+
+//Rutas del la tabla puente entre caluclos inc, y hojas de datos
+app.use('/api/cal-data-sheet', apiCalDataSheetRoutes);
 
 
 const PORT = process.env.PORT || 3000;
