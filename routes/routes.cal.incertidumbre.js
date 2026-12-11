@@ -16,7 +16,7 @@ const {
 // ── Constantes de validación de entrada ──
 
 const CAMPOS_REQUERIDOS_CREAR = ['u_id', 'equipment_id', 'pt', 'uncertainty', 'dof'];
-const CAMPOS_ACTUALIZABLES    = ['uncertainty', 'dof', 'dof_inf', 'obsolete'];
+const CAMPOS_ACTUALIZABLES    = ['uncertainty', 'dof', 'unit', 'dof_inf', 'obsolete'];
 
 // ── Helpers de validación ──
 
@@ -52,6 +52,16 @@ function validarArregloIdsPositivos(ids, nombre = 'data_sheet_ids') {
   for (const id of ids) {
     const err = validarEnteroPositivo(id, nombre);
     if (err) return err;
+  }
+  return null;
+}
+
+// Valida que 'unit' (opcional, nullable) no exceda 10 caracteres
+function validarUnit(valor, nombre = 'unit') {
+  if (valor === undefined || valor === null) return null;
+  if (String(valor).trim() === '') return null; // vacío → null permitido
+  if (String(valor).trim().length > 10) {
+    return `El campo '${nombre}' no puede exceder 10 caracteres.`;
   }
   return null;
 }
@@ -155,6 +165,9 @@ router.post('/nuevo', async (req, res) => {
     const eDof = validarNoNegativo(req.body.dof, 'dof');
     if (eDof) return res.status(400).json({ ok: false, message: eDof });
 
+    const eUnit = validarUnit(req.body.unit, 'unit');
+    if (eUnit) return res.status(400).json({ ok: false, message: eUnit });
+
     const nueva = await crearCalUncertainty(req.body);
     return res.status(201).json({ ok: true, data: nueva });
   } catch (error) {
@@ -178,6 +191,9 @@ router.post('/con-hojas', async (req, res) => {
 
     const eDof = validarNoNegativo(req.body.dof, 'dof');
     if (eDof) return res.status(400).json({ ok: false, message: eDof });
+
+    const eUnit = validarUnit(req.body.unit, 'unit');
+    if (eUnit) return res.status(400).json({ ok: false, message: eUnit });
 
     const eIds = validarArregloIdsPositivos(req.body.data_sheet_ids, 'data_sheet_ids');
     if (eIds) return res.status(400).json({ ok: false, message: eIds });
@@ -231,7 +247,7 @@ router.get('/:id', async (req, res) => {
 });
 
 // PATCH /:id
-// Solo campos mutables: uncertainty, dof, dof_inf, obsolete
+// Solo campos mutables: uncertainty, dof, unit, dof_inf, obsolete
 router.patch('/:id', async (req, res) => {
   try {
     const e = validarEnteroPositivo(req.params.id, 'id');
@@ -256,6 +272,10 @@ router.patch('/:id', async (req, res) => {
     if (cambios.dof !== undefined) {
       const eDof = validarNoNegativo(cambios.dof, 'dof');
       if (eDof) return res.status(400).json({ ok: false, message: eDof });
+    }
+    if (cambios.unit !== undefined) {
+      const eUnit = validarUnit(cambios.unit, 'unit');
+      if (eUnit) return res.status(400).json({ ok: false, message: eUnit });
     }
 
     const actualizada = await actualizarCalUncertainty(Number(req.params.id), req.body);

@@ -57,12 +57,19 @@ function decimalToNumber(v) {
   return typeof v === 'string' ? Number(v) : v;
 }
 
+function normalizarUnit(v) {
+  if (v === null || v === undefined) return null;
+  const s = String(v).trim();
+  return s === '' ? null : s;
+}
+
 function normalizar(row) {
   if (!row) return null;
   return {
     ...row,
     dof:         decimalToNumber(row.dof),
     uncertainty: decimalToNumber(row.uncertainty),
+    unit:        normalizarUnit(row.unit),
     dof_inf:     Boolean(row.dof_inf),
     obsolete:    Boolean(row.obsolete),
   };
@@ -95,6 +102,12 @@ function validarCalUncertainty(body) {
   if (body.dof !== undefined && body.dof !== null && Number(body.dof) < 0) {
     errores.push('dof no puede ser negativo.');
   }
+  // Validación de unit (opcional, máx. 10 caracteres)
+  if (body.unit !== undefined && body.unit !== null && String(body.unit).trim() !== '') {
+    if (String(body.unit).trim().length > 10) {
+      errores.push('unit no puede exceder 10 caracteres.');
+    }
+  }
 
   return errores;
 }
@@ -117,7 +130,7 @@ async function uncertaintyExiste(u_id) {
 
 /**
  * Crear una fila en cal_uncertainty
- * body: { u_id, equipment_id, pt, uncertainty, dof, dof_inf?, obsolete?, created_by? }
+ * body: { u_id, equipment_id, pt, uncertainty, dof, unit?, dof_inf?, obsolete?, created_by? }
  */
 async function crearCalUncertainty(body) {
   const errores = validarCalUncertainty(body);
@@ -140,10 +153,10 @@ async function crearCalUncertainty(body) {
   const query = `
     INSERT INTO cal_uncertainty (
       u_id, created_by, equipment_id, pt,
-      dof_inf, dof, uncertainty, obsolete,
+      dof_inf, dof, uncertainty, unit, obsolete,
       created_at, updated_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ${NOW_MEXICO}, ${NOW_MEXICO});
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${NOW_MEXICO}, ${NOW_MEXICO});
   `;
 
   const values = [
@@ -154,6 +167,7 @@ async function crearCalUncertainty(body) {
     body.dof_inf ? 1 : 0,
     body.dof ?? 0,
     body.uncertainty,
+    normalizarUnit(body.unit),
     body.obsolete ? 1 : 0,
   ];
 
@@ -199,7 +213,7 @@ async function obtenerCalUncertainties(filtros = {}) {
       u.clave AS u_clave, u.name AS u_name, u.type AS u_type,
       cu.created_by, cu.updated_by,
       cu.equipment_id, cu.pt,
-      cu.dof_inf, cu.dof, cu.uncertainty, cu.obsolete,
+      cu.dof_inf, cu.dof, cu.uncertainty, cu.unit, cu.obsolete,
       cu.created_at, cu.updated_at
     FROM cal_uncertainty cu
     LEFT JOIN uncertainties u ON u.id = cu.u_id
@@ -225,7 +239,7 @@ async function obtenerCalUncertainty(id) {
       u.clave AS u_clave, u.name AS u_name, u.type AS u_type,
       cu.created_by, cu.updated_by,
       cu.equipment_id, cu.pt,
-      cu.dof_inf, cu.dof, cu.uncertainty, cu.obsolete,
+      cu.dof_inf, cu.dof, cu.uncertainty, cu.unit, cu.obsolete,
       cu.created_at, cu.updated_at
     FROM cal_uncertainty cu
     LEFT JOIN uncertainties u ON u.id = cu.u_id
@@ -242,7 +256,7 @@ async function obtenerCalUncertainty(id) {
 
 /**
  * Actualizar campos mutables.
- * body: { uncertainty?, dof?, dof_inf?, obsolete?, updated_by? }
+ * body: { uncertainty?, dof?, unit?, dof_inf?, obsolete?, updated_by? }
  */
 async function actualizarCalUncertainty(id, body) {
   const existe = await obtenerCalUncertainty(id);
@@ -275,6 +289,16 @@ async function actualizarCalUncertainty(id, body) {
     sets.push('dof = ?');
     values.push(body.dof);
   }
+  if (body.unit !== undefined) {
+    if (body.unit !== null && String(body.unit).trim().length > 10) {
+      const err = new Error('unit no puede exceder 10 caracteres.');
+      err.code = 'INVALID_CAL_UNCERTAINTY';
+      err.detalles = ['unit no puede exceder 10 caracteres.'];
+      throw err;
+    }
+    sets.push('unit = ?');
+    values.push(normalizarUnit(body.unit));
+  }
   if (body.dof_inf !== undefined) {
     sets.push('dof_inf = ?');
     values.push(body.dof_inf ? 1 : 0);
@@ -285,7 +309,7 @@ async function actualizarCalUncertainty(id, body) {
   }
 
   if (sets.length === 0) {
-    const err = new Error('Debes enviar al menos un campo actualizable: uncertainty, dof, dof_inf, obsolete.');
+    const err = new Error('Debes enviar al menos un campo actualizable: uncertainty, dof, unit, dof_inf, obsolete.');
     err.code = 'INVALID_CAL_UNCERTAINTY';
     err.detalles = ['No hay campos para actualizar.'];
     throw err;
@@ -350,12 +374,14 @@ function conjuntosIguales(a = [], b = []) {
   return a.length === b.length && a.every((val, idx) => val === b[idx]);
 }
 
-async function buscarCalculoDuplicadoPorConjunto(conn, u_id, hojasObjetivoIds) {
+async function buscarCalculoDuplicadoPorConjunto(conn, u_id, hojasObjetivoIds, unitObjetivo) {
   const objetivo = normalizarConjuntoIds(hojasObjetivoIds);
   if (objetivo.length === 0) return null;
 
+  const unitNorm = normalizarUnit(unitObjetivo);
+
   const rows = await conn.query(
-    `SELECT cds.calc_id, cds.data_sheet_id
+    `SELECT cds.calc_id, cds.data_sheet_id, cu.unit
      FROM cal_data_sheet cds
      INNER JOIN cal_uncertainty cu ON cu.id = cds.calc_id
      WHERE cds.u_id = ?
@@ -363,19 +389,24 @@ async function buscarCalculoDuplicadoPorConjunto(conn, u_id, hojasObjetivoIds) {
     [Number(u_id)]
   );
 
-  const mapaConjuntos = new Map();
+  const mapaCalculos = new Map();
   for (const r of rows) {
     const cId = Number(r.calc_id);
     const dId = Number(r.data_sheet_id);
     if (!Number.isFinite(cId) || !Number.isFinite(dId)) continue;
-    const set = mapaConjuntos.get(cId) ?? new Set();
-    set.add(dId);
-    mapaConjuntos.set(cId, set);
+
+    if (!mapaCalculos.has(cId)) {
+      mapaCalculos.set(cId, {
+        unit: normalizarUnit(r.unit),
+        hojas: new Set(),
+      });
+    }
+    mapaCalculos.get(cId).hojas.add(dId);
   }
 
-  for (const [cId, setHojas] of mapaConjuntos.entries()) {
-    const existente = Array.from(setHojas).sort((a, b) => a - b);
-    if (conjuntosIguales(existente, objetivo)) {
+  for (const [cId, calc] of mapaCalculos.entries()) {
+    const existente = Array.from(calc.hojas).sort((a, b) => a - b);
+    if (conjuntosIguales(existente, objetivo) && calc.unit === unitNorm) {
       return cId;
     }
   }
@@ -413,15 +444,17 @@ async function crearCalUncertaintyConHojas(body) {
   try {
     await conn.beginTransaction();
 
+    const unitNorm = normalizarUnit(body.unit);
     const duplicadoId = await buscarCalculoDuplicadoPorConjunto(
       conn,
       body.u_id,
-      hojasIds
+      hojasIds,
+      unitNorm
     );
     if (duplicadoId != null) {
       await conn.rollback();
       const err = new Error(
-        `Ya existe un cálculo (id=${duplicadoId}) para u_id=${body.u_id} con el conjunto de hojas [${hojasIds.join(', ')}].`
+        `Ya existe un cálculo (id=${duplicadoId}) para u_id=${body.u_id}, unit=${unitNorm ?? 'null'} y el conjunto de hojas [${hojasIds.join(', ')}].`
       );
       err.code = 'DUPLICATE_CALC_SET';
       err.duplicateId = duplicadoId;
@@ -433,10 +466,10 @@ async function crearCalUncertaintyConHojas(body) {
     const result = await conn.query(
       `INSERT INTO cal_uncertainty (
          u_id, created_by, equipment_id, pt,
-         dof_inf, dof, uncertainty, obsolete,
+         dof_inf, dof, uncertainty, unit, obsolete,
          created_at, updated_at
        )
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ${NOW_MEXICO}, ${NOW_MEXICO});`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${NOW_MEXICO}, ${NOW_MEXICO});`,
       [
         Number(body.u_id),
         actor,
@@ -445,6 +478,7 @@ async function crearCalUncertaintyConHojas(body) {
         body.dof_inf ? 1 : 0,
         body.dof ?? 0,
         body.uncertainty,
+        normalizarUnit(body.unit),
         body.obsolete ? 1 : 0,
       ]
     );
