@@ -10,7 +10,7 @@ const {
   desactivarCmc, 
   activarCmc, 
   eliminarCmc
-} = require('../controllers/cmc-data'); // Ajusta la ruta a tu controlador
+} = require('../../controllers/result/cmc-data'); // Ajusta la ruta a tu controlador
 
 // POST: Guardar un nuevo cálculo de CMC
 router.post('/cmc/nuevo', async (req, res) => {

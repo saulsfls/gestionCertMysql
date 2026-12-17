@@ -10,7 +10,7 @@ const {
   actualizarCalDataSheet,
   guardarResultado,
   eliminarCalDataSheet,
-} = require('../controllers/cal-hoja-data');
+} = require('../../controllers/result/cal-hoja-data');
 
 const CAMPOS_REQUERIDOS_CREAR = ['calc_id', 'data_sheet_id', 'u_id'];
 const CAMPOS_ACTUALIZABLES    = ['calculated_by'];

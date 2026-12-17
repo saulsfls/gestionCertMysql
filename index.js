@@ -1,12 +1,12 @@
 const express = require('express');
 const cors = require('cors');
-const apiCertRoutes = require('./routes/routes.cert.js');
-const apiCmcRoutes = require('./routes/routes.cmc.js');
-const apiIncRoutes = require('./routes/routes.inc.js');
-const apiCatalogo = require('./routes/routes.catalog.js');
-const apiDataRoutes = require('./routes/routes.data.js');
-const apiIncertidumbreRoutes = require('./routes/routes.cal.incertidumbre.js');
-const apiCalDataSheetRoutes = require('./routes/routes.cal.hoja.data.js');
+const apiCertRoutes = require('./routes/cert/routes.certificado.js');
+const apiCmcRoutes = require('./routes/result/routes.cmc.js');
+const apiIncRoutes = require('./routes//info/routes.incertidumbres.js');
+const apiCatalogo = require('./routes/info/routes.titulos-unidades.js');
+const apiDataSheetRoutes = require('./routes/cert/routes.hoja-data.js');
+const apiIncertidumbreRoutes = require('./routes/result/routes.cal.incertidumbre.js');
+const apiCalDataSheetRoutes = require('./routes/result/routes.cal.hoja.data.js');
 
 
 const app = express();
@@ -27,7 +27,7 @@ app.use('/api/cmc-data', apiCmcRoutes);
 app.use('/api/inc-data', apiIncRoutes);
 
 //Rutas de sheet-data
-app.use('/api/data-sheet', apiDataRoutes);
+app.use('/api/data-sheet', apiDataSheetRoutes);
 
 //Rutas de almacenamiento de las incertidumbres
 app.use('/api/inc-cal', apiIncertidumbreRoutes);

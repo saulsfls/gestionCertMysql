@@ -13,7 +13,7 @@ const {
   desactivarIncertidumbre,
   activarIncertidumbre,
   eliminarIncertidumbre
-} = require('../controllers/incertidumbres'); // Ajusta la ruta a tu controlador
+} = require('../../controllers/info/incertidumbres'); // Ajusta la ruta a tu controlador
 
 
 // Constantes de validación (valores de enum sin cambios)

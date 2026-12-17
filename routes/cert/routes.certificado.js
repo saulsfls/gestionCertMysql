@@ -13,12 +13,8 @@ const {
   obtenerEquipmentId,
   obtenerTablas,
   obtenerCertificadoCc
-} = require('../controllers/certificado');
+} = require('../../controllers/cert/certificado.js');
 
-// -----------------------------------------------------------------------------
-// Helper local: extrae el actor del body para los endpoints que no reciben
-// el objeto completo del certificado (activar / desactivar).
-// -----------------------------------------------------------------------------
 function getActorFromBody(body) {
   if (!body) return 'system';
   return (

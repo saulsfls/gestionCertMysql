@@ -1,6 +1,6 @@
-// ============================================================
+
 // Rutas del catálogo de títulos y unidades
-// ============================================================
+
 const express = require('express');
 const router = express.Router();
 
@@ -27,12 +27,10 @@ const {
   eliminarMagnitud,
   eliminarUnidad,
   actualizarCatalogoCompleto
-} = require('../controllers/titulos-unidades');
+} = require('../../controllers/info/titulos-unidades');
 
 
-// ============================================================
-// HELPERS LOCALES
-// ============================================================
+
 
 // Extrae el actor del body (por si luego se quiere auditar)
 function getActorFromBody(body) {
@@ -160,9 +158,9 @@ function responderError(res, error, contexto) {
 }
 
 
-// ============================================================
+
 // LECTURA
-// ============================================================
+
 
 // GET: catálogo completo { titulos, unidades }
 router.get('/', async (req, res) => {
@@ -203,9 +201,9 @@ router.get('/unidades', async (req, res) => {
 });
 
 
-// ============================================================
+
 // CREACIÓN
-// ============================================================
+
 
 // POST: crear título nuevo
 router.post('/titulos', async (req, res) => {
@@ -249,9 +247,9 @@ router.post('/magnitudes', async (req, res) => {
 });
 
 
-// ============================================================
+
 // ACTUALIZACIÓN (PUT)
-// ============================================================
+
 
 // PUT: actualizar título (label / magnitud)
 router.put('/titulos/:id', async (req, res) => {
@@ -310,9 +308,9 @@ router.put('/magnitudes/:magnitudId/unidades/:simbolo', async (req, res) => {
 });
 
 
-// ============================================================
+
 // ELIMINACIÓN (DELETE)
-// ============================================================
+
 
 // DELETE: eliminar título
 router.delete('/titulos/:id', async (req, res) => {
@@ -368,9 +366,9 @@ router.delete('/magnitudes/:magnitudId/unidades/:simbolo', async (req, res) => {
   }
 });
 
-// ============================================================
+
 // ACTUALIZACIÓN MASIVA (editor JSON)
-// ============================================================
+
 
 // PUT: reemplaza/fusiona el JSON completo de un catálogo
 // Ej: PUT /catalogo/titulos   body: { data: {...}, modo: 'replace' | 'merge' }

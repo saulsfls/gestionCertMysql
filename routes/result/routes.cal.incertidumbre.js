@@ -11,7 +11,7 @@ const {
   actualizarCalUncertainty,
   obsoletarCalUncertainty,
   eliminarCalUncertainty,
-} = require('../controllers/cal-incertidumbre');
+} = require('../../controllers/result/cal-incertidumbre');
 
 // ── Constantes de validación de entrada ──
 

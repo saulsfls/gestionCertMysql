@@ -31,7 +31,7 @@ const {
 
   // Utilidades
   obtenerEquipmentIds
-} = require('../controllers/hoja-data');
+} = require('../../controllers/cert/hoja-data');
 
 
 // Constantes de validación de entrada (solo forma del body)
