@@ -7,7 +7,8 @@ const apiCatalogo = require('./routes/info/routes.titulos-unidades.js');
 const apiDataSheetRoutes = require('./routes/cert/routes.hoja-data.js');
 const apiIncertidumbreRoutes = require('./routes/result/routes.cal.incertidumbre.js');
 const apiCalDataSheetRoutes = require('./routes/result/routes.cal.hoja.data.js');
-
+const apiPresupuesto = require('./routes/result/routes.cal-presupuesto.js');
+const apiCalIncPresupuesto = require('./routes/result/routes.cal-inc-presupuesto.js');
 
 const app = express();
 
@@ -18,7 +19,7 @@ app.use(express.json({ limit: '10mb' })); // Límite de 10mb para recibir imáge
 app.use('/api', apiCertRoutes);
 
 //Rutas de la gestion de titulos y unidades del los certificados
-app.use('/api/catalogo/',apiCatalogo);
+app.use('/api/catalogo',apiCatalogo);
 
 //Rutas del CMC se monta con el prefijo api/cmc-data
 app.use('/api/cmc-data', apiCmcRoutes);
@@ -34,6 +35,12 @@ app.use('/api/inc-cal', apiIncertidumbreRoutes);
 
 //Rutas del la tabla puente entre caluclos inc, y hojas de datos
 app.use('/api/cal-data-sheet', apiCalDataSheetRoutes);
+
+//Rutas del presupuesto
+app.use('/api/presupuesto', apiPresupuesto);
+
+//Rutas de la tabla puente cal_uncertainty y presupuesto
+app.use('/api/cal-inc-presupuesto', apiCalIncPresupuesto);
 
 
 const PORT = process.env.PORT || 3000;
