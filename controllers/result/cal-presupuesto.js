@@ -1,7 +1,14 @@
-
+// archivo: BDGestionMysql/controllers/budgetController.js
 
 const mariadb = require('mariadb');
 require('dotenv').config();
+
+const {
+  validarConjuntoParaPresupuesto,
+  obtenerCalculosPorIds,
+  normalizarConjuntoIds,
+  buscarPresupuestoDuplicadoPorConjunto,
+} = require('./cal-inc-presupuesto');
 
 const pool = mariadb.createPool({
   host: process.env.DB_HOST,
@@ -38,9 +45,9 @@ function getActor(body) {
 function wrapDbError(err, contexto) {
   console.error(`Error en ${contexto}:`, err);
   const wrapped = new Error(err.message);
-  wrapped.code       = err.code;
-  wrapped.errno      = err.errno;
-  wrapped.sqlState   = err.sqlState;
+  wrapped.code = err.code;
+  wrapped.errno = err.errno;
+  wrapped.sqlState = err.sqlState;
   wrapped.sqlMessage = err.sqlMessage ?? err.message;
   return wrapped;
 }
@@ -50,32 +57,24 @@ function decimalToNumber(v) {
   return typeof v === 'string' ? Number(v) : v;
 }
 
-function normalizarConjuntoIds(ids = []) {
-  return Array.from(
-    new Set(
-      (Array.isArray(ids) ? ids : [])
-        .map((id) => Number(id))
-        .filter((id) => Number.isFinite(id) && id > 0)
-    )
-  ).sort((a, b) => a - b);
-}
-
 function normalizarBudget(row, calculos = []) {
   if (!row) return null;
   return {
     ...row,
-    u_comb:   decimalToNumber(row.u_comb),
-    u_exp:    decimalToNumber(row.u_exp),
-    dof:      decimalToNumber(row.dof),
-    cof_exp:  decimalToNumber(row.cof_exp),
+    u_comb: decimalToNumber(row.u_comb),
+    u_exp: decimalToNumber(row.u_exp),
+    dof_inf: Boolean(row.dof_inf),
+    dof: decimalToNumber(row.dof),
+    unit: row.unit,
+    cof_exp: decimalToNumber(row.cof_exp),
     obsolete: Boolean(row.obsolete),
     calculos: calculos.map((c) => ({
       ...c,
-      u_id:        Number(c.u_id),
+      u_id: Number(c.u_id),
       uncertainty: decimalToNumber(c.uncertainty),
-      dof:         decimalToNumber(c.dof),
-      dof_inf:     Boolean(c.dof_inf),
-      obsolete:    Boolean(c.obsolete),
+      dof: decimalToNumber(c.dof),
+      dof_inf: Boolean(c.dof_inf),
+      obsolete: Boolean(c.obsolete),
     })),
   };
 }
@@ -104,8 +103,16 @@ function validarBudget(body) {
   if (!esNumeroValido(body.u_exp) || Number(body.u_exp) < 0) {
     errores.push('u_exp es obligatorio, numérico y no negativo.');
   }
+  if (body.dof_inf !== undefined && typeof body.dof_inf !== 'boolean' && body.dof_inf !== 0 && body.dof_inf !== 1) {
+    errores.push('dof_inf debe ser booleano o 0/1.');
+  }
   if (!esNumeroValido(body.dof) || Number(body.dof) < 0) {
     errores.push('dof es obligatorio, numérico y no negativo.');
+  }
+  if (!body.unit || String(body.unit).trim() === '') {
+    errores.push('unit es obligatorio.');
+  } else if (String(body.unit).trim().length > 10) {
+    errores.push('unit no puede exceder 10 caracteres.');
   }
   if (!esNumeroValido(body.cof_exp) || Number(body.cof_exp) <= 0) {
     errores.push('cof_exp es obligatorio, numérico y mayor que 0.');
@@ -114,38 +121,8 @@ function validarBudget(body) {
   return errores;
 }
 
-// Verificaciones
-
-async function obtenerCalculosPorIds(connOrPool, calcIds) {
-  const ids = normalizarConjuntoIds(calcIds);
-  if (ids.length === 0) return [];
-
-  const placeholders = ids.map(() => '?').join(', ');
-  const query = `
-    SELECT
-      cu.id, cu.u_id,
-      u.clave AS u_clave, u.name AS u_name, u.type AS u_type,
-      cu.equipment_id, cu.pt,
-      cu.dof_inf, cu.dof, cu.uncertainty, cu.unit, cu.obsolete,
-      cu.created_at, cu.updated_at
-    FROM cal_uncertainty cu
-    LEFT JOIN uncertainties u ON u.id = cu.u_id
-    WHERE cu.id IN (${placeholders})
-    ORDER BY cu.id ASC;
-  `;
-
-  return connOrPool.query(query, ids);
-}
-
 // CRUD
 
-/**
- * Crea un presupuesto en `budget` y sus vínculos en `cal_budget` dentro de una transacción.
- * body: {
- *   equipment_id, pt, u_comb, u_exp, dof, cof_exp,
- *   calc_ids (o calc_id), calculated_by?, obsolete?
- * }
- */
 async function crearBudgetConCalculos(body = {}) {
   const errores = validarBudget(body);
   const rawCalcIds = Array.isArray(body.calc_ids)
@@ -170,26 +147,24 @@ async function crearBudgetConCalculos(body = {}) {
   try {
     await conn.beginTransaction();
 
-    const calculos = await obtenerCalculosPorIds(conn, calcIds);
-    if (calculos.length !== calcIds.length) {
-      const encontrados = new Set(calculos.map((c) => Number(c.id)));
-      const faltantes = calcIds.filter((id) => !encontrados.has(id));
-      await conn.rollback();
-      const err = new Error(
-        `Uno o más calc_id no existen en cal_uncertainty: [${faltantes.join(', ')}].`
-      );
-      err.code = 'FK_NOT_FOUND';
-      throw err;
-    }
+    const esObsoleto = Boolean(body.obsolete);
+
+    await validarConjuntoParaPresupuesto(calcIds, {
+      budget_id: null,
+      excluirBudgetId: null,
+      conn,
+      soloVigentes: !esObsoleto,
+      buscarDuplicado: !esObsoleto,
+    });
 
     const actor = getActor(body);
 
     const insertBudgetSql = `
       INSERT INTO budget (
-        equipment_id, pt, u_comb, u_exp, dof, cof_exp,
+        equipment_id, pt, u_comb, u_exp, dof_inf, dof, unit, cof_exp,
         calculated_by, created_at, obsolete
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ${NOW_MEXICO}, ?);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${NOW_MEXICO}, ?);
     `;
 
     const result = await conn.query(insertBudgetSql, [
@@ -197,10 +172,12 @@ async function crearBudgetConCalculos(body = {}) {
       String(body.pt).trim(),
       body.u_comb,
       body.u_exp,
+      body.dof_inf ? 1 : 0,
       body.dof,
+      String(body.unit).trim(),
       body.cof_exp,
       actor,
-      body.obsolete ? 1 : 0,
+      esObsoleto ? 1 : 0,
     ]);
 
     const budgetId = Number(result.insertId);
@@ -218,17 +195,24 @@ async function crearBudgetConCalculos(body = {}) {
     return await obtenerBudget(budgetId);
   } catch (err) {
     await conn.rollback().catch(() => null);
-    if (err.code === 'INVALID_BUDGET' || err.code === 'FK_NOT_FOUND') throw err;
+
+    if (
+      err.code === 'INVALID_BUDGET' ||
+      err.code === 'INVALID_CAL_BUDGET' ||
+      err.code === 'FK_NOT_FOUND' ||
+      err.code === 'OBSOLETE_UNCERTAINTY' ||
+      err.code === 'DUPLICATE_BUDGET' ||
+      err.code === 'DUPLICATE_BUDGET_SET' ||
+      err.code === 'DUPLICATE_UNCERTAINTY_SOURCE'
+    ) {
+      throw err;
+    }
     throw wrapDbError(err, 'crearBudgetConCalculos');
   } finally {
     conn.release();
   }
 }
 
-/**
- * Listar presupuestos con filtros opcionales:
- * filtros: { equipment_id?, pt?, obsolete?, incluirCalculos? }
- */
 async function obtenerBudgets(filtros = {}) {
   const where = [];
   const values = [];
@@ -241,6 +225,10 @@ async function obtenerBudgets(filtros = {}) {
     where.push('b.pt = ?');
     values.push(String(filtros.pt).trim());
   }
+  if (filtros.dof_inf != null) {
+    where.push('b.dof_inf = ?');
+    values.push(filtros.dof_inf ? 1 : 0);
+  }
   if (filtros.obsolete != null) {
     where.push('b.obsolete = ?');
     values.push(filtros.obsolete ? 1 : 0);
@@ -251,7 +239,7 @@ async function obtenerBudgets(filtros = {}) {
   const query = `
     SELECT
       b.id, b.equipment_id, b.pt,
-      b.u_comb, b.u_exp, b.dof, b.cof_exp,
+      b.u_comb, b.u_exp, b.dof_inf, b.dof, b.unit, b.cof_exp,
       b.calculated_by, b.created_at, b.obsolete
     FROM budget b
     ${whereSql}
@@ -302,14 +290,11 @@ async function obtenerBudgets(filtros = {}) {
   }
 }
 
-/**
- * Obtener un presupuesto por id junto con los cálculos de cal_uncertainty asociados.
- */
 async function obtenerBudget(id) {
   const query = `
     SELECT
       b.id, b.equipment_id, b.pt,
-      b.u_comb, b.u_exp, b.dof, b.cof_exp,
+      b.u_comb, b.u_exp, b.dof_inf, b.dof, b.unit, b.cof_exp,
       b.calculated_by, b.created_at, b.obsolete
     FROM budget b
     WHERE b.id = ?
@@ -343,10 +328,6 @@ async function obtenerBudget(id) {
   }
 }
 
-/**
- * Actualizar valores del presupuesto y/o reemplazar los calc_ids asociados en cal_budget.
- * body: { u_comb?, u_exp?, dof?, cof_exp?, obsolete?, calc_ids?, calculated_by? }
- */
 async function actualizarBudget(id, body = {}) {
   const existente = await obtenerBudget(id);
   if (!existente) {
@@ -378,6 +359,16 @@ async function actualizarBudget(id, body = {}) {
     sets.push('u_exp = ?');
     values.push(body.u_exp);
   }
+  if (body.dof_inf !== undefined) {
+    if (typeof body.dof_inf !== 'boolean' && body.dof_inf !== 0 && body.dof_inf !== 1) {
+      const err = new Error('dof_inf debe ser booleano o 0/1.');
+      err.code = 'INVALID_BUDGET';
+      err.detalles = ['dof_inf debe ser booleano o 0/1.'];
+      throw err;
+    }
+    sets.push('dof_inf = ?');
+    values.push(body.dof_inf ? 1 : 0);
+  }
   if (body.dof !== undefined) {
     if (!esNumeroValido(body.dof) || Number(body.dof) < 0) {
       const err = new Error('dof debe ser numérico y no negativo.');
@@ -387,6 +378,17 @@ async function actualizarBudget(id, body = {}) {
     }
     sets.push('dof = ?');
     values.push(body.dof);
+  }
+  if (body.unit !== undefined) {
+    const unitTrim = String(body.unit).trim();
+    if (!unitTrim || unitTrim.length > 10) {
+      const err = new Error('unit debe ser un texto no vacío de máximo 10 caracteres.');
+      err.code = 'INVALID_BUDGET';
+      err.detalles = ['unit inválido.'];
+      throw err;
+    }
+    sets.push('unit = ?');
+    values.push(unitTrim);
   }
   if (body.cof_exp !== undefined) {
     if (!esNumeroValido(body.cof_exp) || Number(body.cof_exp) <= 0) {
@@ -404,7 +406,7 @@ async function actualizarBudget(id, body = {}) {
   }
 
   const actualizarCalculos = body.calc_ids !== undefined;
-  let calcIds = [];
+  let calcIds = normalizarConjuntoIds(existente.calculos.map((c) => c.id));
   if (actualizarCalculos) {
     calcIds = normalizarConjuntoIds(body.calc_ids);
     if (calcIds.length === 0) {
@@ -416,29 +418,39 @@ async function actualizarBudget(id, body = {}) {
   }
 
   if (sets.length === 0 && !actualizarCalculos) {
-    const err = new Error('Debes enviar al menos un campo actualizable: u_comb, u_exp, dof, cof_exp, obsolete o calc_ids.');
+    const err = new Error(
+      'Debes enviar al menos un campo actualizable: u_comb, u_exp, dof_inf, dof, unit, cof_exp, obsolete o calc_ids.'
+    );
     err.code = 'INVALID_BUDGET';
     err.detalles = ['No hay campos para actualizar.'];
     throw err;
   }
 
+  const siguienteObsoleto =
+    body.obsolete !== undefined ? Boolean(body.obsolete) : existente.obsolete;
+
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
 
-    if (actualizarCalculos) {
-      const calculos = await obtenerCalculosPorIds(conn, calcIds);
-      if (calculos.length !== calcIds.length) {
-        const encontrados = new Set(calculos.map((c) => Number(c.id)));
-        const faltantes = calcIds.filter((cId) => !encontrados.has(cId));
-        await conn.rollback();
-        const err = new Error(
-          `Uno o más calc_id no existen en cal_uncertainty: [${faltantes.join(', ')}].`
-        );
-        err.code = 'FK_NOT_FOUND';
-        throw err;
-      }
+    if (!siguienteObsoleto) {
+      await validarConjuntoParaPresupuesto(calcIds, {
+        budget_id: null,
+        excluirBudgetId: id,
+        conn,
+        soloVigentes: true,
+        buscarDuplicado: true,
+      });
+    } else if (actualizarCalculos) {
+      await validarConjuntoParaPresupuesto(calcIds, {
+        budget_id: null,
+        excluirBudgetId: null,
+        conn,
+        soloVigentes: false,
+      });
+    }
 
+    if (actualizarCalculos) {
       await conn.query('DELETE FROM cal_budget WHERE budget_id = ?;', [id]);
       for (const calcId of calcIds) {
         await conn.query(
@@ -464,23 +476,28 @@ async function actualizarBudget(id, body = {}) {
     return await obtenerBudget(id);
   } catch (err) {
     await conn.rollback().catch(() => null);
-    if (err.code === 'INVALID_BUDGET' || err.code === 'FK_NOT_FOUND') throw err;
+
+    if (
+      err.code === 'INVALID_BUDGET' ||
+      err.code === 'INVALID_CAL_BUDGET' ||
+      err.code === 'FK_NOT_FOUND' ||
+      err.code === 'OBSOLETE_UNCERTAINTY' ||
+      err.code === 'DUPLICATE_BUDGET' ||
+      err.code === 'DUPLICATE_BUDGET_SET' ||
+      err.code === 'DUPLICATE_UNCERTAINTY_SOURCE'
+    ) {
+      throw err;
+    }
     throw wrapDbError(err, 'actualizarBudget');
   } finally {
     conn.release();
   }
 }
 
-/**
- * Marca el presupuesto como obsoleto (soft delete).
- */
 async function obsoletarBudget(id, actor = 'system') {
   return actualizarBudget(id, { obsolete: true, calculated_by: actor });
 }
 
-/**
- * Elimina físicamente el presupuesto (y sus filas en cal_budget si tienen ON DELETE CASCADE).
- */
 async function eliminarBudget(id) {
   const existente = await obtenerBudget(id);
   if (!existente) return null;

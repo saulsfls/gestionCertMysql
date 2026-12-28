@@ -78,6 +78,7 @@ function normalizarFila(row) {
     dof_inf: row.dof_inf !== undefined ? Boolean(row.dof_inf) : undefined,
     calc_obsolete: row.calc_obsolete !== undefined ? Boolean(row.calc_obsolete) : undefined,
     budget_obsolete: row.budget_obsolete !== undefined ? Boolean(row.budget_obsolete) : undefined,
+    budget_dof_inf: row.budget_dof_inf !== undefined ? Boolean(row.budget_dof_inf) : undefined,
     u_comb: decimalToNumber(row.u_comb),
     u_exp: decimalToNumber(row.u_exp),
     budget_dof: decimalToNumber(row.budget_dof),
@@ -98,9 +99,17 @@ function validarVinculo({ budget_id, calc_id }) {
   return errores;
 }
 
+async function uncertaintyExiste(u_id, conn = pool) {
+  const rows = await conn.query(
+    'SELECT id FROM uncertainties WHERE id = ? LIMIT 1;',
+    [Number(u_id)]
+  );
+  return rows.length > 0;
+}
+
 async function budgetExiste(budget_id, conn = pool) {
   const rows = await conn.query(
-    'SELECT id, equipment_id, pt, obsolete FROM budget WHERE id = ? LIMIT 1;',
+    'SELECT id, equipment_id, pt, dof_inf, dof, unit, obsolete FROM budget WHERE id = ? LIMIT 1;',
     [Number(budget_id)]
   );
   return rows[0] ?? null;
@@ -117,6 +126,20 @@ async function calculoExiste(calc_id, conn = pool) {
   return rows[0] ?? null;
 }
 
+async function obtenerCalculosPorIds(calcIds = [], conn = pool) {
+  const ids = normalizarConjuntoIds(calcIds);
+  if (ids.length === 0) return [];
+
+  const placeholders = ids.map(() => '?').join(', ');
+  return conn.query(
+    `SELECT id, u_id, equipment_id, pt, uncertainty, dof, dof_inf, unit, obsolete
+     FROM cal_uncertainty
+     WHERE id IN (${placeholders})
+     ORDER BY id ASC;`,
+    ids
+  );
+}
+
 async function vinculoExactoExiste(budget_id, calc_id, conn = pool) {
   const rows = await conn.query(
     `SELECT budget_id, calc_id
@@ -129,29 +152,123 @@ async function vinculoExactoExiste(budget_id, calc_id, conn = pool) {
 }
 
 /**
+ * Valida que dentro de un conjunto de cálculos no haya más de un cálculo
+ * con el mismo `u_id` (fuente de incertidumbre).
+ */
+async function validarCalculosUnicosPorUid(
+  budget_id,
+  calculos = [],
+  { excluirCalcIds = [], conn = pool } = {}
+) {
+  const vistos = new Map();
+  const duplicados = [];
+
+  for (const calc of calculos) {
+    const uId = Number(calc.u_id);
+    const calcId = Number(calc.id);
+    if (!Number.isFinite(uId) || uId <= 0) continue;
+
+    const uOk = await uncertaintyExiste(uId, conn);
+    if (!uOk) {
+      const err = new Error(`u_id ${uId} no existe en el catálogo 'uncertainties'.`);
+      err.code = 'FK_NOT_FOUND';
+      throw err;
+    }
+
+    if (vistos.has(uId)) {
+      duplicados.push({ u_id: uId, calc_id: calcId, conflicto_con: vistos.get(uId) });
+    } else {
+      vistos.set(uId, calcId);
+    }
+  }
+
+  if (budget_id == null) {
+    if (duplicados.length > 0) {
+      const detalle = duplicados
+        .map((d) => `u_id=${d.u_id} (calc_id=${d.calc_id} vs ${d.conflicto_con})`)
+        .join(', ');
+      const err = new Error(`Hay cálculos duplicados por fuente de incertidumbre: ${detalle}.`);
+      err.code = 'DUPLICATE_UNCERTAINTY_SOURCE';
+      err.detalles = duplicados;
+      throw err;
+    }
+    return;
+  }
+
+  const actuales = await conn.query(
+    `SELECT cb.calc_id, cu.u_id
+     FROM cal_budget cb
+     INNER JOIN cal_uncertainty cu ON cu.id = cb.calc_id
+     WHERE cb.budget_id = ?;`,
+    [Number(budget_id)]
+  );
+
+  const excluidos = new Set(normalizarConjuntoIds(excluirCalcIds));
+  const existentesPorUid = new Map();
+
+  for (const row of actuales) {
+    const cId = Number(row.calc_id);
+    if (excluidos.has(cId)) continue;
+    existentesPorUid.set(Number(row.u_id), cId);
+  }
+
+  for (const calc of calculos) {
+    const uId = Number(calc.u_id);
+    const calcId = Number(calc.id);
+    if (existentesPorUid.has(uId) && existentesPorUid.get(uId) !== calcId) {
+      duplicados.push({
+        u_id: uId,
+        calc_id: calcId,
+        conflicto_con: existentesPorUid.get(uId),
+      });
+    }
+  }
+
+  if (duplicados.length > 0) {
+    const detalle = duplicados
+      .map((d) => `u_id=${d.u_id} (calc_id=${d.calc_id} vs ${d.conflicto_con})`)
+      .join(', ');
+    const err = new Error(
+      `El presupuesto ${budget_id} ya tiene o recibe cálculos duplicados por fuente de incertidumbre: ${detalle}.`
+    );
+    err.code = 'DUPLICATE_UNCERTAINTY_SOURCE';
+    err.detalles = duplicados;
+    throw err;
+  }
+}
+
+/**
  * Busca si ya existe otro budget_id (distinto al actual) con exactamente
  * el mismo conjunto ordenado de calc_id en cal_budget.
  */
 async function buscarPresupuestoDuplicadoPorConjunto(
   calcObjetivoIds,
   excluirBudgetId = null,
-  conn = pool
+  conn = pool,
+  { soloVigentes = true } = {}
 ) {
   const objetivo = normalizarConjuntoIds(calcObjetivoIds);
   if (objetivo.length === 0) return null;
 
   const params = [];
+  const where = [];
+
+  if (soloVigentes) {
+    where.push('b.obsolete = 0');
+  }
+  if (excluirBudgetId != null && !isNaN(Number(excluirBudgetId))) {
+    where.push('cb.budget_id <> ?');
+    params.push(Number(excluirBudgetId));
+  }
+
   let sql = `
     SELECT cb.budget_id, cb.calc_id
     FROM cal_budget cb
     INNER JOIN budget b ON b.id = cb.budget_id
   `;
-
-  if (excluirBudgetId != null && !isNaN(Number(excluirBudgetId))) {
-    sql += ' WHERE cb.budget_id <> ?';
-    params.push(Number(excluirBudgetId));
+  if (where.length > 0) {
+    sql += ` WHERE ${where.join(' AND ')}`;
   }
-
   sql += ' ORDER BY cb.budget_id ASC, cb.calc_id ASC;';
 
   const rows = await conn.query(sql, params);
@@ -176,6 +293,76 @@ async function buscarPresupuestoDuplicadoPorConjunto(
   return null;
 }
 
+/**
+ * Valida, dentro de una transacción, que un conjunto de calc_ids:
+ *  - exista en cal_uncertainty (todos)
+ *  - no esté obsoleto
+ *  - no repita u_id entre sí
+ *  - no repita u_id contra los ya vinculados al budget (opcional)
+ *  - no colisione con el conjunto de otro budget vigente
+ *    (si `buscarDuplicado` es true, o si hay `budget_id`/`excluirBudgetId`)
+ */
+async function validarConjuntoParaPresupuesto(
+  calcIds,
+  {
+    budget_id = null,
+    excluirBudgetId = null,
+    conn = pool,
+    soloVigentes = true,
+    buscarDuplicado = false,
+  } = {}
+) {
+  const ids = normalizarConjuntoIds(calcIds);
+  if (ids.length === 0) {
+    const err = new Error('calc_ids es obligatorio y debe contener al menos un calc_id válido.');
+    err.code = 'INVALID_CAL_BUDGET';
+    throw err;
+  }
+
+  const calculos = await obtenerCalculosPorIds(ids, conn);
+  if (calculos.length !== ids.length) {
+    const encontrados = new Set(calculos.map((c) => Number(c.id)));
+    const faltantes = ids.filter((id) => !encontrados.has(id));
+    const err = new Error(
+      `Uno o más calc_id no existen en cal_uncertainty: [${faltantes.join(', ')}].`
+    );
+    err.code = 'FK_NOT_FOUND';
+    throw err;
+  }
+
+  for (const calculo of calculos) {
+    if (calculo.obsolete) {
+      const err = new Error(`El cálculo ${calculo.id} está marcado como obsoleto.`);
+      err.code = 'OBSOLETE_UNCERTAINTY';
+      throw err;
+    }
+  }
+
+  await validarCalculosUnicosPorUid(budget_id, calculos, { conn });
+
+  const debeBuscarDuplicado =
+    buscarDuplicado || excluirBudgetId != null || budget_id != null;
+
+  if (debeBuscarDuplicado) {
+    const duplicadoId = await buscarPresupuestoDuplicadoPorConjunto(
+      ids,
+      excluirBudgetId ?? budget_id,
+      conn,
+      { soloVigentes }
+    );
+    if (duplicadoId != null) {
+      const err = new Error(
+        `Ya existe un presupuesto vigente (budget_id=${duplicadoId}) con el mismo conjunto de cálculos [${ids.join(', ')}].`
+      );
+      err.code = 'DUPLICATE_BUDGET_SET';
+      err.existingBudgetId = duplicadoId;
+      throw err;
+    }
+  }
+
+  return calculos;
+}
+
 async function crearCalBudget(body = {}) {
   const { budget_id, calc_id } = body;
 
@@ -187,33 +374,37 @@ async function crearCalBudget(body = {}) {
     throw err;
   }
 
-  const presupuesto = await budgetExiste(budget_id);
-  if (!presupuesto) {
-    const err = new Error(`budget_id ${budget_id} no existe en budget.`);
-    err.code = 'FK_NOT_FOUND';
-    throw err;
-  }
-  if (presupuesto.obsolete) {
-    const err = new Error(`El presupuesto ${budget_id} está marcado como obsoleto.`);
-    err.code = 'OBSOLETE_BUDGET';
-    throw err;
-  }
-
-  const calculo = await calculoExiste(calc_id);
-  if (!calculo) {
-    const err = new Error(`calc_id ${calc_id} no existe en cal_uncertainty.`);
-    err.code = 'FK_NOT_FOUND';
-    throw err;
-  }
-  if (calculo.obsolete) {
-    const err = new Error(`El cálculo ${calc_id} está marcado como obsoleto.`);
-    err.code = 'OBSOLETE_UNCERTAINTY';
-    throw err;
-  }
-
+  const conn = await pool.getConnection();
   try {
-    const yaExiste = await vinculoExactoExiste(budget_id, calc_id);
+    await conn.beginTransaction();
+
+    const presupuesto = await budgetExiste(budget_id, conn);
+    if (!presupuesto) {
+      const err = new Error(`budget_id ${budget_id} no existe en budget.`);
+      err.code = 'FK_NOT_FOUND';
+      throw err;
+    }
+    if (presupuesto.obsolete) {
+      const err = new Error(`El presupuesto ${budget_id} está marcado como obsoleto.`);
+      err.code = 'OBSOLETE_BUDGET';
+      throw err;
+    }
+
+    const calculo = await calculoExiste(calc_id, conn);
+    if (!calculo) {
+      const err = new Error(`calc_id ${calc_id} no existe en cal_uncertainty.`);
+      err.code = 'FK_NOT_FOUND';
+      throw err;
+    }
+    if (calculo.obsolete) {
+      const err = new Error(`El cálculo ${calc_id} está marcado como obsoleto.`);
+      err.code = 'OBSOLETE_UNCERTAINTY';
+      throw err;
+    }
+
+    const yaExiste = await vinculoExactoExiste(budget_id, calc_id, conn);
     if (yaExiste) {
+      await conn.commit();
       return {
         ok: true,
         status: 'correcto',
@@ -223,11 +414,38 @@ async function crearCalBudget(body = {}) {
       };
     }
 
-    await pool.query(
+    await validarCalculosUnicosPorUid(budget_id, [calculo], { conn });
+
+    const actualesRows = await conn.query(
+      'SELECT calc_id FROM cal_budget WHERE budget_id = ?;',
+      [Number(budget_id)]
+    );
+    const conjuntoFinal = normalizarConjuntoIds([
+      ...actualesRows.map((r) => r.calc_id),
+      Number(calc_id),
+    ]);
+
+    const duplicadoId = await buscarPresupuestoDuplicadoPorConjunto(
+      conjuntoFinal,
+      budget_id,
+      conn,
+      { soloVigentes: true }
+    );
+    if (duplicadoId != null) {
+      const err = new Error(
+        `Ya existe un presupuesto vigente (budget_id=${duplicadoId}) con el mismo conjunto de cálculos [${conjuntoFinal.join(', ')}].`
+      );
+      err.code = 'DUPLICATE_BUDGET_SET';
+      err.existingBudgetId = duplicadoId;
+      throw err;
+    }
+
+    await conn.query(
       'INSERT INTO cal_budget (budget_id, calc_id) VALUES (?, ?);',
       [Number(budget_id), Number(calc_id)]
     );
 
+    await conn.commit();
     return {
       ok: true,
       status: 'correcto',
@@ -236,6 +454,8 @@ async function crearCalBudget(body = {}) {
       yaExistia: false,
     };
   } catch (err) {
+    await conn.rollback().catch(() => null);
+
     if (err.code === 'ER_DUP_ENTRY') {
       return {
         ok: true,
@@ -245,7 +465,18 @@ async function crearCalBudget(body = {}) {
         yaExistia: true,
       };
     }
+    if (
+      err.code === 'FK_NOT_FOUND' ||
+      err.code === 'OBSOLETE_BUDGET' ||
+      err.code === 'OBSOLETE_UNCERTAINTY' ||
+      err.code === 'DUPLICATE_BUDGET_SET' ||
+      err.code === 'DUPLICATE_UNCERTAINTY_SOURCE'
+    ) {
+      throw err;
+    }
     throw wrapDbError(err, 'crearCalBudget');
+  } finally {
+    conn.release();
   }
 }
 
@@ -258,7 +489,9 @@ async function obtenerCalBudgets() {
       b.pt,
       b.u_comb,
       b.u_exp,
+      b.dof_inf AS budget_dof_inf,
       b.dof AS budget_dof,
+      b.unit AS budget_unit,
       b.cof_exp,
       b.obsolete AS budget_obsolete,
       cu.u_id,
@@ -293,7 +526,9 @@ async function obtenerCalBudget(budget_id, calc_id) {
       b.pt,
       b.u_comb,
       b.u_exp,
+      b.dof_inf AS budget_dof_inf,
       b.dof AS budget_dof,
+      b.unit AS budget_unit,
       b.cof_exp,
       b.obsolete AS budget_obsolete,
       cu.u_id,
@@ -360,7 +595,9 @@ async function obtenerCalBudgetsPorCalculo(calc_id) {
       b.pt,
       b.u_comb,
       b.u_exp,
+      b.dof_inf AS budget_dof_inf,
       b.dof AS budget_dof,
+      b.unit AS budget_unit,
       b.cof_exp,
       b.calculated_by,
       b.created_at,
@@ -378,10 +615,6 @@ async function obtenerCalBudgetsPorCalculo(calc_id) {
   }
 }
 
-/**
- * Guarda uno o varios vínculos entre un `budget_id` y uno o varios `calc_id`
- * (`body.calc_ids` o `body.calc_id`), validando existencia y evitando duplicados.
- */
 async function guardarResultadoPresupuesto(body = {}) {
   const { budget_id } = body;
   const rawCalcIds = Array.isArray(body.calc_ids)
@@ -402,56 +635,67 @@ async function guardarResultadoPresupuesto(body = {}) {
     throw err;
   }
 
-  const presupuesto = await budgetExiste(budget_id);
-  if (!presupuesto) {
-    const err = new Error(`budget_id ${budget_id} no existe en budget.`);
-    err.code = 'FK_NOT_FOUND';
-    throw err;
-  }
-  if (presupuesto.obsolete) {
-    const err = new Error(`El presupuesto ${budget_id} está marcado como obsoleto.`);
-    err.code = 'OBSOLETE_BUDGET';
-    throw err;
-  }
-
-  if (Array.isArray(body.calc_ids) && calcIds.length > 1) {
-    const duplicadoId = await buscarPresupuestoDuplicadoPorConjunto(
-      calcIds,
-      budget_id
-    );
-    if (duplicadoId != null) {
-      const err = new Error(
-        `Ya existe un presupuesto (budget_id=${duplicadoId}) con el mismo conjunto de cálculos [${calcIds.join(', ')}].`
-      );
-      err.code = 'DUPLICATE_BUDGET_SET';
-      throw err;
-    }
-  }
-
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
+
+    const presupuesto = await budgetExiste(budget_id, conn);
+    if (!presupuesto) {
+      const err = new Error(`budget_id ${budget_id} no existe en budget.`);
+      err.code = 'FK_NOT_FOUND';
+      throw err;
+    }
+    if (presupuesto.obsolete) {
+      const err = new Error(`El presupuesto ${budget_id} está marcado como obsoleto.`);
+      err.code = 'OBSOLETE_BUDGET';
+      throw err;
+    }
+
+    const actualesRows = await conn.query(
+      'SELECT calc_id FROM cal_budget WHERE budget_id = ?;',
+      [Number(budget_id)]
+    );
+    const actualesIds = actualesRows.map((r) => Number(r.calc_id));
+    const conjuntoFinal = normalizarConjuntoIds([...actualesIds, ...calcIds]);
+
+    const calculos = await validarConjuntoParaPresupuesto(conjuntoFinal, {
+      budget_id: null,
+      excluirBudgetId: budget_id,
+      conn,
+      soloVigentes: true,
+      buscarDuplicado: true,
+    });
+
+    const vistos = new Map();
+    const duplicados = [];
+    for (const calc of calculos) {
+      const uId = Number(calc.u_id);
+      if (vistos.has(uId) && vistos.get(uId) !== Number(calc.id)) {
+        duplicados.push({ u_id: uId, calc_id: Number(calc.id), conflicto_con: vistos.get(uId) });
+      } else {
+        vistos.set(uId, Number(calc.id));
+      }
+    }
+    if (duplicados.length > 0) {
+      const detalle = duplicados
+        .map((d) => `u_id=${d.u_id} (calc_id=${d.calc_id} vs ${d.conflicto_con})`)
+        .join(', ');
+      const err = new Error(
+        `El presupuesto ${budget_id} quedaría con cálculos duplicados por fuente de incertidumbre: ${detalle}.`
+      );
+      err.code = 'DUPLICATE_UNCERTAINTY_SOURCE';
+      err.detalles = duplicados;
+      throw err;
+    }
+
+    const actualesSet = new Set(actualesIds.map(Number));
+    const nuevos = calculos.filter((c) => !actualesSet.has(Number(c.id)));
+
     let insertados = 0;
-
-    for (const calcId of calcIds) {
-      const calculo = await calculoExiste(calcId, conn);
-      if (!calculo) {
-        const err = new Error(`calc_id ${calcId} no existe en cal_uncertainty.`);
-        err.code = 'FK_NOT_FOUND';
-        throw err;
-      }
-      if (calculo.obsolete) {
-        const err = new Error(`El cálculo ${calcId} está marcado como obsoleto.`);
-        err.code = 'OBSOLETE_UNCERTAINTY';
-        throw err;
-      }
-
-      const yaExiste = await vinculoExactoExiste(budget_id, calcId, conn);
-      if (yaExiste) continue;
-
+    for (const calculo of nuevos) {
       await conn.query(
         'INSERT INTO cal_budget (budget_id, calc_id) VALUES (?, ?);',
-        [Number(budget_id), Number(calcId)]
+        [Number(budget_id), Number(calculo.id)]
       );
       insertados++;
     }
@@ -461,16 +705,20 @@ async function guardarResultadoPresupuesto(body = {}) {
       ok: true,
       status: 'correcto',
       budget_id: Number(budget_id),
-      calc_ids: calcIds,
+      calc_ids: conjuntoFinal,
       insertados,
       yaExistia: insertados === 0,
     };
   } catch (err) {
     await conn.rollback().catch(() => null);
+
     if (
+      err.code === 'INVALID_CAL_BUDGET' ||
       err.code === 'FK_NOT_FOUND' ||
+      err.code === 'OBSOLETE_BUDGET' ||
       err.code === 'OBSOLETE_UNCERTAINTY' ||
-      err.code === 'DUPLICATE_BUDGET_SET'
+      err.code === 'DUPLICATE_BUDGET_SET' ||
+      err.code === 'DUPLICATE_UNCERTAINTY_SOURCE'
     ) {
       throw err;
     }
@@ -480,9 +728,6 @@ async function guardarResultadoPresupuesto(body = {}) {
   }
 }
 
-/**
- * Reemplaza todos los cálculos asociados a un `budget_id` dentro de una transacción.
- */
 async function reemplazarCalculosPresupuesto(budget_id, calc_ids, body = {}) {
   if (budget_id === undefined || budget_id === null || isNaN(Number(budget_id)) || Number(budget_id) <= 0) {
     const err = new Error('budget_id es obligatorio y numérico positivo.');
@@ -497,30 +742,29 @@ async function reemplazarCalculosPresupuesto(budget_id, calc_ids, body = {}) {
     throw err;
   }
 
-  const presupuesto = await budgetExiste(budget_id);
-  if (!presupuesto) {
-    const err = new Error(`budget_id ${budget_id} no existe en budget.`);
-    err.code = 'FK_NOT_FOUND';
-    throw err;
-  }
-
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
 
-    for (const calcId of calcIds) {
-      const calculo = await calculoExiste(calcId, conn);
-      if (!calculo) {
-        const err = new Error(`calc_id ${calcId} no existe en cal_uncertainty.`);
-        err.code = 'FK_NOT_FOUND';
-        throw err;
-      }
-      if (calculo.obsolete) {
-        const err = new Error(`El cálculo ${calcId} está marcado como obsoleto.`);
-        err.code = 'OBSOLETE_UNCERTAINTY';
-        throw err;
-      }
+    const presupuesto = await budgetExiste(budget_id, conn);
+    if (!presupuesto) {
+      const err = new Error(`budget_id ${budget_id} no existe en budget.`);
+      err.code = 'FK_NOT_FOUND';
+      throw err;
     }
+    if (presupuesto.obsolete) {
+      const err = new Error(`El presupuesto ${budget_id} está marcado como obsoleto.`);
+      err.code = 'OBSOLETE_BUDGET';
+      throw err;
+    }
+
+    await validarConjuntoParaPresupuesto(calcIds, {
+      budget_id: null,
+      excluirBudgetId: budget_id,
+      conn,
+      soloVigentes: true,
+      buscarDuplicado: true,
+    });
 
     await conn.query('DELETE FROM cal_budget WHERE budget_id = ?;', [Number(budget_id)]);
 
@@ -534,7 +778,7 @@ async function reemplazarCalculosPresupuesto(budget_id, calc_ids, body = {}) {
     if (body?.actualizar_actor) {
       const actor = getActor(body);
       await conn.query(
-        `UPDATE budget SET calculated_by = ?, created_at = created_at WHERE id = ?;`,
+        `UPDATE budget SET calculated_by = ? WHERE id = ?;`,
         [actor, Number(budget_id)]
       );
     }
@@ -543,10 +787,14 @@ async function reemplazarCalculosPresupuesto(budget_id, calc_ids, body = {}) {
     return await obtenerCalBudgetsPorPresupuesto(budget_id);
   } catch (err) {
     await conn.rollback().catch(() => null);
+
     if (
       err.code === 'INVALID_CAL_BUDGET' ||
       err.code === 'FK_NOT_FOUND' ||
-      err.code === 'OBSOLETE_UNCERTAINTY'
+      err.code === 'OBSOLETE_BUDGET' ||
+      err.code === 'OBSOLETE_UNCERTAINTY' ||
+      err.code === 'DUPLICATE_BUDGET_SET' ||
+      err.code === 'DUPLICATE_UNCERTAINTY_SOURCE'
     ) {
       throw err;
     }
@@ -581,7 +829,11 @@ module.exports = {
   reemplazarCalculosPresupuesto,
   eliminarCalBudget,
   validarVinculo,
+  validarCalculosUnicosPorUid,
+  validarConjuntoParaPresupuesto,
+  obtenerCalculosPorIds,
   decimalToNumber,
+  normalizarConjuntoIds,
   buscarPresupuestoDuplicadoPorConjunto,
   NOW_MEXICO,
 };
