@@ -37,7 +37,6 @@ async function crearCertificado(datosCertificado) {
     calibration_interval,
     resolution,
     entity,
-    cert_type,
     comments,
     active,
     data
@@ -48,11 +47,11 @@ async function crearCertificado(datosCertificado) {
   const query = `
     INSERT INTO certificates (
       cc, equipment_id, name_equipment, date_cal, date_cc,
-      calibration_interval, resolution, entity, cert_type,
+      calibration_interval, resolution, entity,
       comments, active, data,
       created_at, created_by, updated_at, updated_by
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${NOW_MEXICO}, ?, ${NOW_MEXICO}, ?);
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${NOW_MEXICO}, ?, ${NOW_MEXICO}, ?);
   `;
 
   const values = [
@@ -64,7 +63,6 @@ async function crearCertificado(datosCertificado) {
     calibration_interval,
     resolution,
     entity,
-    cert_type,
     comments,
     active ?? true,
     data ? JSON.stringify(data) : null,
@@ -173,7 +171,6 @@ async function modificarCertificado(id, datosActualizados) {
     calibration_interval,
     resolution,
     entity,
-    cert_type,
     comments,
     active,
     data,
@@ -192,7 +189,6 @@ async function modificarCertificado(id, datosActualizados) {
       calibration_interval = ?,
       resolution = ?,
       entity = ?,
-      cert_type = ?,
       comments = ?,
       active = ?,
       data = ?,
@@ -210,7 +206,6 @@ async function modificarCertificado(id, datosActualizados) {
     calibration_interval,
     resolution,
     entity,
-    cert_type,
     comments,
     active ?? true,
     data ? JSON.stringify(data) : null,
@@ -266,7 +261,7 @@ async function obtenerTablas(equipmentId) {
   const query = `
     SELECT
       id, cc, equipment_id, name_equipment,
-      date_cal, date_cc, entity, cert_type, active, data,
+      date_cal, date_cc, entity, active, data,
       created_at, created_by, updated_at, updated_by
     FROM certificates
     WHERE equipment_id = ?
@@ -300,7 +295,6 @@ async function obtenerTablas(equipmentId) {
           date_cal:        row.date_cal,
           date_cc:         row.date_cc,
           entity:          row.entity,
-          cert_type:       row.cert_type,
           active:          !!row.active,
 
           created_at:      row.created_at,
@@ -343,7 +337,6 @@ async function obtenerCertificadoCc(cc) {
       calibration_interval,
       resolution,
       entity,
-      cert_type,
       comments,
       active,
       created_at, created_by, updated_at, updated_by
