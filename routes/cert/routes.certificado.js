@@ -12,7 +12,9 @@ const {
   eliminarCertificado,
   obtenerEquipmentId,
   obtenerTablas,
-  obtenerCertificadoCc
+  obtenerCertificadoCc,
+  obtenerResolution,
+  actualizarResolution
 } = require('../../controllers/cert/certificado.js');
 
 function getActorFromBody(body) {
@@ -306,6 +308,66 @@ router.get('/certificados/cc/:cc', async (req, res) => {
     res.status(500).json({
       ok: false,
       message: 'Error en el servidor al obtener el certificado'
+    });
+  }
+});
+
+router.get('/certificados/:equipmentId/resolution', async (req, res) => {
+  const { equipmentId } = req.params;
+
+  try {
+    const resolution = await obtenerResolution(equipmentId);
+
+    if (!resolution) {
+      return res.status(404).json({
+        ok: false,
+        message: `No se encontraron las resoluciones de ${equipmentId}`,
+      });
+    }
+
+    return res.status(200).json({
+      ok: true,
+      data: resolution,
+    });
+  } catch (error) {
+    console.error(`Error al obtener las resoluciones de ${equipmentId}:`, error);
+    return res.status(500).json({
+      ok: false,
+      message: 'Error interno al obtener las resoluciones',
+    });
+  }
+});
+
+router.put('/certificados/:equipmentId/resolutionSave', async (req, res) => {
+  const { equipmentId } = req.params;
+  const { resolution, actor } = req.body;
+
+  if (!resolution || !actor) {
+    return res.status(400).json({
+      ok: false,
+      message: 'Los campos resolution y actor son obligatorios',
+    });
+  }
+
+  try {
+    const updatedResolution = await actualizarResolution(resolution, actor, equipmentId);
+
+    if (!updatedResolution) {
+      return res.status(404).json({
+        ok: false,
+        message: `No se encontró el equipo ${equipmentId}`,
+      });
+    }
+
+    return res.status(200).json({
+      ok: true,
+      data: updatedResolution,
+    });
+  } catch (error) {
+    console.error(`No se ha podido actualizar el equipo ${equipmentId}:`, error);
+    return res.status(500).json({
+      ok: false,
+      message: 'Error interno al actualizar la resolución',
     });
   }
 });

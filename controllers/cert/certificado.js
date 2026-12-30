@@ -354,6 +354,53 @@ async function obtenerCertificadoCc(cc) {
   }
 }
 
+async function obtenerResolution(equipmentId) {
+  const query = `
+  SELECT resolution, cc, equipment_id FROM certificates WHERE equipment_id = ?
+  `;
+  try {
+    const rows =await pool.query(query , [equipmentId]);
+    return rows ?? null;
+  }
+  catch(err){
+    console.error('Error al obtener las Resoluciones del equipo: ',err);
+    throw err;
+  }
+}
+
+async function actualizarResolution(resolution, actor, equipment_id) {
+  const query = `
+    UPDATE certificates
+    SET
+      resolution = ?,
+      updated_by = ?,
+      updated_at = ${NOW_MEXICO}
+    WHERE equipment_id = ?
+  `;
+
+  const values = [resolution, actor, equipment_id];
+
+  try {
+    const result = await pool.query(query, values);
+    const header = Array.isArray(result) ? result[0] : result;
+    const affectedRows = header?.affectedRows ?? 0;
+
+    if (affectedRows === 0) {
+      return null;
+    }
+
+    return {
+      equipment_id,
+      resolution,
+      updated_by: actor,
+      affectedRows,
+    };
+  } catch (err) {
+    console.error(err);
+    throw err; // Importante: que el router responda 500 y no 404 ante un error SQL
+  }
+}
+
 module.exports = {
   query: (text, params) => pool.query(text, params),
   crearCertificado, 
@@ -366,5 +413,7 @@ module.exports = {
   eliminarCertificado,
   obtenerEquipmentId,
   obtenerTablas,
-  obtenerCertificadoCc
+  obtenerCertificadoCc,
+  obtenerResolution,
+  actualizarResolution
 };
